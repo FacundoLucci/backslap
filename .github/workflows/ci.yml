@@ -5,62 +5,107 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      publish_version:
+        description: 'Publish backslap from main. Enter the new version from package.json.'
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '18'
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
       - run: npm ci
-      - run: npm run lint
-  
+      - run: npm run lint -- --no-fix
+
   security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '18'
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
       - run: npm ci
       - run: npm audit
 
   coverage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '18'
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
       - run: npm ci
       - run: npm run test:coverage
-      - uses: codecov/codecov-action@v3
-  
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ./coverage/coverage-final.json
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '18'
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
       - run: npm ci
       - run: npm run test
       - run: npm run build
 
   publish:
     needs: [test, lint, coverage, security]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_version != ''
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '18'
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: Verify the requested version is new
+        env:
+          REQUESTED_VERSION: ${{ inputs.publish_version }}
+        run: |
+          node --input-type=module <<'NODE'
+          import pkg from './package.json' with { type: 'json' };
+          if (pkg.name !== 'backslap' || pkg.version !== process.env.REQUESTED_VERSION) {
+            throw new Error('Requested release does not match package.json');
+          }
+          const response = await fetch('https://registry.npmjs.org/backslap', {
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!response.ok) throw new Error('npm registry returned ' + response.status);
+          const { name, versions } = await response.json();
+          if (name !== pkg.name || !versions || typeof versions !== 'object' || Array.isArray(versions)) {
+            throw new Error('Could not verify published versions');
+          }
+          if (Object.hasOwn(versions, pkg.version)) {
+            throw new Error('backslap@' + pkg.version + ' is already published');
+          }
+          NODE
       - run: npm ci
-      - run: npm run build
+      # The prepublishOnly script builds the package.
       - run: npm publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }} 
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
